@@ -91,6 +91,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
       <button data-p="pSched" type="button">الجدول</button>
       <button data-p="pCoach" type="button">الكوتشات</button>
       <button data-p="pEx" type="button">التمارين</button>
+      <button data-p="pRate" type="button">التقييمات</button>
       <button data-p="pMem" type="button">المشتركات</button>
     </div>
 
@@ -171,6 +172,17 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
         <div class="crow"><input id="newCoachEm" type="email" dir="ltr" maxlength="80" placeholder="إيميل الكوتش (للدخول)"><button id="addCoach" class="sm" type="button">إضافة</button></div>
         <button class="saveBtn full" type="button">حفظ التغييرات</button>
         <p class="msg saveMsg"></p>
+      </div>
+    </div>
+
+    <!-- ===== التقييمات ===== -->
+    <div id="pRate" hidden>
+      <div class="card">
+        <h2>تقييمات الكوتشات</h2>
+        <p class="hint">اختاري الشهر لتشوفي عدد التقييمات والمعدل (من 5) لكل كوتش، مع التعليقات.</p>
+        <input type="month" id="rtMonth">
+        <p id="rtMsg" class="msg"></p>
+        <div id="rtList" class="res"></div>
       </div>
     </div>
 
@@ -332,7 +344,7 @@ window.xfitResume = () => { fbOk = true; login(true); };
 $("#nav").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   document.querySelectorAll("#nav button").forEach(x => x.classList.toggle("on", x === b));
-  ["pBook","pCancel","pSched","pCoach","pEx","pMem"].forEach(id => $("#" + id).hidden = id !== b.dataset.p);
+  ["pBook","pCancel","pSched","pCoach","pRate","pEx","pMem"].forEach(id => $("#" + id).hidden = id !== b.dataset.p);
 });
 
 /* ---------- config (draft) ---------- */
@@ -562,6 +574,58 @@ async function save() {
   } finally { btns.forEach(b => b.disabled = false); }
 }
 document.querySelectorAll(".saveBtn").forEach(b => b.onclick = save);
+
+/* ---------- ratings ---------- */
+const starStr = n => "★".repeat(Math.round(n)) + "☆".repeat(5 - Math.round(n));
+async function loadRatings() {
+  const m = $("#rtMsg"), box = $("#rtList");
+  if (!$("#rtMonth").value) $("#rtMonth").value = String((info && info.today) || "").slice(0, 7);
+  setMsg(m, "..."); box.replaceChildren();
+  try {
+    const r = await api({ action: "adminRatings", month: $("#rtMonth").value });
+    if (!r.ok) return setMsg(m, errText(r.error), "err");
+    setMsg(m, ""); $("#rtMonth").value = r.month;
+    const sum = el("div", null, "preview");
+    sum.textContent = r.total.count
+      ? "شهر " + r.month + ": " + r.total.count + " تقييم، المعدل العام " + r.total.avg + " من 5"
+      : "ما في تقييمات بشهر " + r.month;
+    box.appendChild(sum);
+    r.coaches.forEach(c => {
+      const card = el("div", null, "row");
+      const head = el("div", null, "l1"); head.style.cssText = "align-items:center;justify-content:space-between;flex-wrap:wrap";
+      head.append(el("b", "👩‍🏫 " + c.coach));
+      const tags = el("div"); tags.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
+      tags.append(el("span", c.count ? "⭐ " + c.avg + " / 5" : "بدون تقييم", "tag"), el("span", c.count + " تقييم", "tag x"));
+      head.append(tags); card.append(head);
+      if (c.count) {
+        const st = el("div", starStr(c.avg)); st.style.cssText = "color:#e8a700;font-size:18px;margin-top:4px"; card.append(st);
+        for (let k = 5; k >= 1; k--) {
+          const n = c.dist[k - 1], line = el("div"); line.style.cssText = "display:flex;align-items:center;gap:6px;font-size:13px;margin-top:3px";
+          const lab = el("span", k + "★"); lab.style.width = "26px";
+          const bar = el("div"); bar.style.cssText = "flex:1;height:8px;background:var(--pink-l);border-radius:8px;overflow:hidden";
+          const fill = el("div"); fill.style.cssText = "height:100%;background:var(--pink);width:" + Math.round(n / c.count * 100) + "%"; bar.append(fill);
+          const num = el("span", String(n)); num.style.cssText = "width:24px;text-align:end;color:var(--mute)";
+          line.append(lab, bar, num); card.append(line);
+        }
+      }
+      let extra = "الإجمالي من البداية: " + (c.allCount ? c.allAvg + " من 5 (" + c.allCount + " تقييم)" : "ما في تقييمات");
+      if (c.count && c.prevAvg != null) { const d = Math.round((c.avg - c.prevAvg) * 100) / 100; extra += " · عن الشهر الماضي: " + (d > 0 ? "▲ +" + d : d < 0 ? "▼ " + d : "نفسه"); }
+      const ex = el("div", extra, "hint"); card.append(ex);
+      if (c.comments && c.comments.length) {
+        const dt = el("details"), sm = el("summary", "التعليقات (" + c.comments.length + ")"); sm.style.cssText = "cursor:pointer;font-weight:700;font-size:14px";
+        dt.append(sm);
+        c.comments.forEach(x => {
+          const q = el("div", x.stars + "★ · " + x.date + (x.name ? " · " + x.name : "") + "\n" + x.comment);
+          q.style.cssText = "white-space:pre-wrap;font-size:13px;line-height:1.7;padding:6px 0;border-top:1px solid var(--line)"; dt.append(q);
+        });
+        card.append(dt);
+      }
+      box.appendChild(card);
+    });
+  } catch (e) { setMsg(m, "ما في اتصال، جرّبي مرة ثانية", "err"); }
+}
+$("#rtMonth").addEventListener("change", loadRatings);
+document.querySelector('#nav [data-p="pRate"]').addEventListener("click", loadRatings);
 
 /* ---------- cancel form ---------- */
 function fillForm() {
