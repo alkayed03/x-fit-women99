@@ -179,7 +179,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
     <div id="pRate" hidden>
       <div class="card">
         <h2>تقييمات الكوتشات</h2>
-        <p class="hint">اختاري الشهر لتشوفي عدد التقييمات والمعدل (من 5) لكل كوتش، مع التعليقات.</p>
+        <p class="hint">اختاري الشهر والكوتش، واضغطي على الدونات أو على النسب لتفلتري التعليقات حسب النجوم.</p>
         <input type="month" id="rtMonth">
         <p id="rtMsg" class="msg"></p>
         <div id="rtList" class="res"></div>
@@ -575,8 +575,13 @@ async function save() {
 }
 document.querySelectorAll(".saveBtn").forEach(b => b.onclick = save);
 
-/* ---------- ratings ---------- */
+/* ---------- ratings (تفاعلية) ---------- */
+const STAR_COL = ["#d33", "#f08a24", "#f5b700", "#7bc043", "#1a9d4a"];
 const starStr = n => "★".repeat(Math.round(n)) + "☆".repeat(5 - Math.round(n));
+const pct = (n, t) => t ? Math.round(n / t * 100) : 0;
+const svgEl = (tag, attrs) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); Object.keys(attrs || {}).forEach(k => e.setAttribute(k, attrs[k])); return e; };
+let rtData = null, rtSel = "", rtStar = 0;
+
 async function loadRatings() {
   const m = $("#rtMsg"), box = $("#rtList");
   if (!$("#rtMonth").value) $("#rtMonth").value = String((info && info.today) || "").slice(0, 7);
@@ -585,44 +590,136 @@ async function loadRatings() {
     const r = await api({ action: "adminRatings", month: $("#rtMonth").value });
     if (!r.ok) return setMsg(m, errText(r.error), "err");
     setMsg(m, ""); $("#rtMonth").value = r.month;
-    const sum = el("div", null, "preview");
-    sum.textContent = r.total.count
-      ? "شهر " + r.month + ": " + r.total.count + " تقييم، المعدل العام " + r.total.avg + " من 5"
-      : "ما في تقييمات بشهر " + r.month;
-    box.appendChild(sum);
-    r.coaches.forEach(c => {
-      const card = el("div", null, "row");
-      const head = el("div", null, "l1"); head.style.cssText = "align-items:center;justify-content:space-between;flex-wrap:wrap";
-      head.append(el("b", "👩‍🏫 " + c.coach));
-      const tags = el("div"); tags.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
-      tags.append(el("span", c.count ? "⭐ " + c.avg + " / 5" : "بدون تقييم", "tag"), el("span", c.count + " تقييم", "tag x"));
-      head.append(tags); card.append(head);
-      if (c.count) {
-        const st = el("div", starStr(c.avg)); st.style.cssText = "color:#e8a700;font-size:18px;margin-top:4px"; card.append(st);
-        for (let k = 5; k >= 1; k--) {
-          const n = c.dist[k - 1], line = el("div"); line.style.cssText = "display:flex;align-items:center;gap:6px;font-size:13px;margin-top:3px";
-          const lab = el("span", k + "★"); lab.style.width = "26px";
-          const bar = el("div"); bar.style.cssText = "flex:1;height:8px;background:var(--pink-l);border-radius:8px;overflow:hidden";
-          const fill = el("div"); fill.style.cssText = "height:100%;background:var(--pink);width:" + Math.round(n / c.count * 100) + "%"; bar.append(fill);
-          const num = el("span", String(n)); num.style.cssText = "width:24px;text-align:end;color:var(--mute)";
-          line.append(lab, bar, num); card.append(line);
-        }
-      }
-      let extra = "الإجمالي من البداية: " + (c.allCount ? c.allAvg + " من 5 (" + c.allCount + " تقييم)" : "ما في تقييمات");
-      if (c.count && c.prevAvg != null) { const d = Math.round((c.avg - c.prevAvg) * 100) / 100; extra += " · عن الشهر الماضي: " + (d > 0 ? "▲ +" + d : d < 0 ? "▼ " + d : "نفسه"); }
-      const ex = el("div", extra, "hint"); card.append(ex);
-      if (c.comments && c.comments.length) {
-        const dt = el("details"), sm = el("summary", "التعليقات (" + c.comments.length + ")"); sm.style.cssText = "cursor:pointer;font-weight:700;font-size:14px";
-        dt.append(sm);
-        c.comments.forEach(x => {
-          const q = el("div", x.stars + "★ · " + x.date + (x.name ? " · " + x.name : "") + "\n" + x.comment);
-          q.style.cssText = "white-space:pre-wrap;font-size:13px;line-height:1.7;padding:6px 0;border-top:1px solid var(--line)"; dt.append(q);
-        });
-        card.append(dt);
-      }
-      box.appendChild(card);
-    });
+    rtData = r; rtStar = 0;
+    if (rtSel && !r.coaches.some(c => c.coach === rtSel)) rtSel = "";
+    renderRatings();
   } catch (e) { setMsg(m, "ما في اتصال، جرّبي مرة ثانية", "err"); }
+}
+
+function animBar(fill, p) {
+  fill.style.width = "0%"; fill.style.transition = "width .6s ease";
+  requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = p + "%"; }));
+}
+
+function donut(dist, cnt, av) {
+  const C = 2 * Math.PI * 40, svg = svgEl("svg", { viewBox: "0 0 100 100", width: "140", height: "140" });
+  svg.appendChild(svgEl("circle", { cx: 50, cy: 50, r: 40, fill: "none", stroke: "#f3e3ea", "stroke-width": 14 }));
+  let off = 0;
+  if (cnt) for (let k = 5; k >= 1; k--) {
+    const n = dist[k - 1]; if (!n) continue;
+    const len = n / cnt * C;
+    const c = svgEl("circle", { cx: 50, cy: 50, r: 40, fill: "none", stroke: STAR_COL[k - 1], "stroke-width": rtStar === k ? 18 : 14,
+      "stroke-dasharray": Math.max(len - 1, 0.5) + " " + C, "stroke-dashoffset": -off, transform: "rotate(-90 50 50)", style: "cursor:pointer;transition:all .3s" });
+    if (rtStar && rtStar !== k) c.setAttribute("opacity", ".3");
+    const tt = svgEl("title"); tt.textContent = k + "★: " + pct(n, cnt) + "% (" + n + ")"; c.appendChild(tt);
+    c.onclick = () => { rtStar = rtStar === k ? 0 : k; renderRatings(); };
+    svg.appendChild(c); off += len;
+  }
+  const t1 = svgEl("text", { x: 50, y: 53, "text-anchor": "middle", "font-size": 20, "font-weight": 800, fill: "#222" }); t1.textContent = cnt ? av : "–";
+  const t2 = svgEl("text", { x: 50, y: 66, "text-anchor": "middle", "font-size": 8, fill: "#777" }); t2.textContent = "من 5";
+  svg.append(t1, t2); return svg;
+}
+
+function trendSvg(c) {
+  const W = 300, H = 122, bw = 28, n = c.trend.length, step = W / n, svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, width: "100%" });
+  c.trend.forEach((t, i) => {
+    const x = i * step + (step - bw) / 2, h = t.count ? Math.max(t.avg / 5 * 70, 3) : 2, y = 90 - h;
+    const g = svgEl("g", { style: "cursor:pointer" });
+    const tt = svgEl("title"); tt.textContent = t.m + ": " + (t.count ? t.avg + " من 5 (" + t.count + " تقييم)" : "بدون تقييم"); g.appendChild(tt);
+    g.appendChild(svgEl("rect", { x, y, width: bw, height: h, rx: 5, fill: t.m === rtData.month ? "#e0457b" : (t.count ? "#f1b3cb" : "#eee") }));
+    const v = svgEl("text", { x: x + bw / 2, y: y - 4, "text-anchor": "middle", "font-size": 11, fill: "#444" }); v.textContent = t.count ? t.avg : "–";
+    const l = svgEl("text", { x: x + bw / 2, y: 105, "text-anchor": "middle", "font-size": 10, fill: "#777" }); l.textContent = t.m.slice(5) + "/" + t.m.slice(2, 4);
+    const q = svgEl("text", { x: x + bw / 2, y: 118, "text-anchor": "middle", "font-size": 9, fill: "#aaa" }); q.textContent = "(" + t.count + ")";
+    g.append(v, l, q);
+    g.onclick = () => { $("#rtMonth").value = t.m; loadRatings(); };
+    svg.appendChild(g);
+  });
+  return svg;
+}
+
+function renderRatings() {
+  const box = $("#rtList"); box.replaceChildren();
+  const r = rtData; if (!r) return;
+  const list = rtSel ? r.coaches.filter(c => c.coach === rtSel) : r.coaches;
+
+  /* اختيار الكوتش */
+  const chips = el("div", null, "tabs"); chips.style.marginTop = "6px";
+  [["", "الكل"]].concat(r.coaches.map(c => [c.coach, c.coach])).forEach(([v, t]) => {
+    const b = el("button", t); b.type = "button"; if (v === rtSel) b.className = "on";
+    b.onclick = () => { rtSel = v; rtStar = 0; renderRatings(); }; chips.appendChild(b);
+  });
+  box.appendChild(chips);
+
+  /* الملخص + الدونات */
+  const dist = [0, 0, 0, 0, 0]; list.forEach(c => c.dist.forEach((n, i) => { dist[i] += n; }));
+  const cnt = dist.reduce((a, b) => a + b, 0), sum = dist.reduce((a, n, i) => a + n * (i + 1), 0), av = cnt ? Math.round(sum / cnt * 100) / 100 : 0;
+  const sat = pct(dist[3] + dist[4], cnt);
+  const top = el("div", null, "row"); top.style.cssText = "display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:center";
+  top.appendChild(donut(dist, cnt, av));
+  const side = el("div"); side.style.cssText = "flex:1;min-width:150px";
+  const bigSt = el("div", cnt ? starStr(av) : "☆☆☆☆☆"); bigSt.style.cssText = "color:#e8a700;font-size:22px";
+  side.append(bigSt,
+    el("div", (rtSel || "كل الكوتشات") + " · " + r.month, "hint"),
+    el("div", cnt + " تقييم"));
+  const satTag = el("span", "😊 نسبة الرضا " + sat + "%", "tag"); satTag.style.cssText = "display:inline-block;margin-top:8px";
+  side.appendChild(satTag);
+  if (!cnt) side.appendChild(el("div", "ما في تقييمات بهالشهر", "hint"));
+  top.appendChild(side); box.appendChild(top);
+
+  /* النسب: بتضغطي على نجمة بتفلتر التعليقات */
+  if (cnt) {
+    const card = el("div", null, "row");
+    card.appendChild(el("div", "النسب (اضغطي على أي سطر لفلترة التعليقات)", "hint"));
+    for (let k = 5; k >= 1; k--) {
+      const n = dist[k - 1], p = pct(n, cnt), line = el("div");
+      line.style.cssText = "display:flex;align-items:center;gap:8px;font-size:14px;padding:5px 6px;border-radius:10px;cursor:pointer;" + (rtStar === k ? "background:var(--pink-l)" : "");
+      const lab = el("span", k + " ★"); lab.style.cssText = "width:34px;font-weight:700";
+      const bar = el("div"); bar.style.cssText = "flex:1;height:14px;background:#f6edf1;border-radius:10px;overflow:hidden";
+      const fill = el("div"); fill.style.cssText = "height:100%;border-radius:10px;background:" + STAR_COL[k - 1]; bar.appendChild(fill); animBar(fill, p);
+      const num = el("span", p + "% (" + n + ")"); num.style.cssText = "min-width:70px;text-align:end;color:#555;font-size:13px";
+      line.append(lab, bar, num);
+      line.onclick = () => { rtStar = rtStar === k ? 0 : k; renderRatings(); };
+      card.appendChild(line);
+    }
+    box.appendChild(card);
+  }
+
+  /* كرت لكل كوتش: ترتيب + اتجاه آخر 6 شهور */
+  list.forEach((c, idx) => {
+    const card = el("div", null, "row");
+    const head = el("div"); head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap";
+    const medal = !rtSel && c.count && idx < 3 ? ["🥇", "🥈", "🥉"][idx] + " " : "";
+    head.appendChild(el("b", medal + "👩‍🏫 " + c.coach));
+    const tags = el("div"); tags.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
+    tags.append(el("span", c.count ? "⭐ " + c.avg : "بدون تقييم", "tag"), el("span", c.count + " تقييم", "tag x"));
+    if (c.count) tags.appendChild(el("span", "😊 " + pct(c.dist[3] + c.dist[4], c.count) + "%", "tag x"));
+    head.appendChild(tags); card.appendChild(head);
+    let extra = "من البداية: " + (c.allCount ? c.allAvg + " من 5 (" + c.allCount + " تقييم)" : "ما في تقييمات");
+    if (c.count && c.prevAvg != null) { const d = Math.round((c.avg - c.prevAvg) * 100) / 100; extra += " · عن الشهر الماضي: " + (d > 0 ? "▲ +" + d : d < 0 ? "▼ " + d : "نفسه"); }
+    card.appendChild(el("div", extra, "hint"));
+    card.appendChild(el("div", "آخر 6 شهور (اضغطي على شهر لتفتحيه)", "hint"));
+    card.appendChild(trendSvg(c));
+    box.appendChild(card);
+  });
+
+  /* التعليقات (مع الفلترة) */
+  let cms = [];
+  list.forEach(c => (c.comments || []).forEach(x => cms.push(Object.assign({ coach: c.coach }, x))));
+  cms.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+  if (rtStar) cms = cms.filter(x => x.stars === rtStar);
+  const cc = el("div", null, "row");
+  const hd = el("div"); hd.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:6px";
+  hd.appendChild(el("b", "💬 التعليقات (" + cms.length + ")" + (rtStar ? " · " + rtStar + "★ بس" : "")));
+  if (rtStar) { const rs = el("button", "إلغاء الفلتر", "ghost sm"); rs.type = "button"; rs.onclick = () => { rtStar = 0; renderRatings(); }; hd.appendChild(rs); }
+  cc.appendChild(hd);
+  if (!cms.length) cc.appendChild(el("div", "ما في تعليقات", "empty"));
+  cms.slice(0, 40).forEach(x => {
+    const q = el("div"); q.style.cssText = "border-top:1px solid var(--line);padding:8px 0;font-size:14px;line-height:1.7";
+    const m1 = el("div", x.stars + "★ · " + x.coach + " · " + x.date + (x.name ? " · " + x.name : "")); m1.style.cssText = "font-size:12px;color:var(--mute)";
+    const m2 = el("div", x.comment); m2.style.whiteSpace = "pre-wrap";
+    q.append(m1, m2); cc.appendChild(q);
+  });
+  box.appendChild(cc);
 }
 $("#rtMonth").addEventListener("change", loadRatings);
 document.querySelector('#nav [data-p="pRate"]').addEventListener("click", loadRatings);
