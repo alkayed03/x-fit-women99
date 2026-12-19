@@ -164,9 +164,11 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
       <div class="card">
         <h2>الكوتشات</h2>
         <p class="hint">تغيير الاسم بينطبق على كل حصصها. التقييمات القديمة بتضل مسجلة بالاسم القديم.</p>
+        <p class="hint">📧 إيميل الكوتش: الكوتش بتسجّل حساب عادي بنفس هالإيميل من صفحة الحساب، وبتشوف تبويب «حصصي» وأسماء المتدربات المحجوزات عندها (لحصصها بس).</p>
         <div id="coachRows"></div>
         <h3>إضافة كوتش</h3>
-        <div class="crow"><input id="newCoach" maxlength="30" placeholder="الاسم"><button id="addCoach" class="sm" type="button">إضافة</button></div>
+        <div class="crow"><input id="newCoach" maxlength="30" placeholder="الاسم"></div>
+        <div class="crow"><input id="newCoachEm" type="email" dir="ltr" maxlength="80" placeholder="إيميل الكوتش (للدخول)"><button id="addCoach" class="sm" type="button">إضافة</button></div>
         <button class="saveBtn full" type="button">حفظ التغييرات</button>
         <p class="msg saveMsg"></p>
       </div>
@@ -344,6 +346,7 @@ function loadCfg() {
   cfg = {
     schedule: sch,
     coaches: set,
+    coachEmails: clone(c.coachEmails || {}),
     plan: clone(c.plan && c.plan.length ? c.plan : DEFAULT_PLAN),
     spots: clone(c.spots || { def: 15, by: { "Spinning": 13 } }),
     ch: clone(c.ch && c.ch.ar && c.ch.en && c.ch.ar.length === 7 && c.ch.en.length === 7 ? c.ch : DEFAULT_CH)
@@ -425,24 +428,40 @@ function renderCoaches() {
       const v = i1.value.trim();
       if (!v || (cfg.coaches.indexOf(v) >= 0 && v !== n)) { i1.value = n; return; }
       ORDER.forEach(d => cfg.schedule[d].forEach(c => { if (c[3] === n) c[3] = v; }));
+      if (cfg.coachEmails[n] != null) { cfg.coachEmails[v] = cfg.coachEmails[n]; delete cfg.coachEmails[n]; }
       cfg.coaches[i] = v; renderCoaches(); renderClassRows();
+    };
+    const em = inp(cfg.coachEmails[n] || "", "الإيميل (اختياري)", 80, "email"); em.dir = "ltr";
+    em.onchange = () => {
+      const v = em.value.trim().toLowerCase();
+      if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) { em.value = cfg.coachEmails[n] || ""; return setMsg(document.querySelector("#pCoach .saveMsg"), "الإيميل غير صحيح", "err"); }
+      if (v && Object.keys(cfg.coachEmails).some(k => k !== n && String(cfg.coachEmails[k]).toLowerCase() === v)) { em.value = cfg.coachEmails[n] || ""; return setMsg(document.querySelector("#pCoach .saveMsg"), "هالإيميل مستخدم لكوتش ثانية", "err"); }
+      if (v) cfg.coachEmails[n] = v; else delete cfg.coachEmails[n];
+      em.value = v;
     };
     const d = el("button", "حذف", "danger sm"); d.type = "button";
     d.onclick = () => {
       const q = k ? "الكوتش " + n + " عندها " + k + " حصة. إذا حذفتيها بتصير حصصها بدون كوتش، ولازم تختاري كوتش بديل بتبويب الجدول قبل الحفظ. متأكدة؟" : "حذف الكوتش " + n + "؟";
       if (!confirm(q)) return;
       ORDER.forEach(dd => cfg.schedule[dd].forEach(c => { if (c[3] === n) c[3] = ""; }));
+      delete cfg.coachEmails[n];
       cfg.coaches.splice(i, 1); renderCoaches(); renderClassRows();
       if (k) setMsg(document.querySelector("#pCoach .saveMsg"), "تنبيه: " + k + " حصة بدون كوتش. روحي لتبويب الجدول واختاري كوتش بديل ثم احفظي.", "err");
     };
     row.append(i1, el("span", k + " حصة"), d);
-    return row;
+    const row2 = el("div", null, "crow"); row2.append(em);
+    const wrap = el("div"); wrap.style.cssText = "border-bottom:1px dashed var(--line);margin-bottom:8px"; wrap.append(row, row2);
+    return wrap;
   }));
 }
 $("#addCoach").onclick = () => {
-  const v = $("#newCoach").value.trim();
+  const v = $("#newCoach").value.trim(), e = $("#newCoachEm").value.trim().toLowerCase(), m = document.querySelector("#pCoach .saveMsg");
   if (!v || cfg.coaches.indexOf(v) >= 0) return;
-  cfg.coaches.push(v); $("#newCoach").value = ""; renderCoaches(); renderClassRows();
+  if (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return setMsg(m, "الإيميل غير صحيح", "err");
+  if (e && Object.values(cfg.coachEmails).some(x => String(x).toLowerCase() === e)) return setMsg(m, "هالإيميل مستخدم لكوتش ثانية", "err");
+  setMsg(m, "");
+  if (e) cfg.coachEmails[v] = e;
+  cfg.coaches.push(v); $("#newCoach").value = ""; $("#newCoachEm").value = ""; renderCoaches(); renderClassRows();
 };
 
 /* ---------- daily challenge ---------- */
@@ -512,6 +531,8 @@ function buildPayload() {
   const ch = { ar: cfg.ch.ar.map(s => String(s).trim()), en: cfg.ch.en.map(s => String(s).trim()) };
   if (ch.ar.concat(ch.en).some(s => !s)) throw new Error("كملي كل تحديات الأسبوع (عربي وإنجليزي)");
   const coaches = cfg.coaches.slice();
+  const coachEmails = {};
+  coaches.forEach(n => { const e = String(cfg.coachEmails[n] || "").trim().toLowerCase(); if (e) coachEmails[n] = e; });
   const def = parseInt(cfg.spots.def, 10);
   if (!(def >= 1 && def <= 100)) throw new Error("العدد الافتراضي للأماكن لازم يكون بين 1 و100");
   const by = {};
@@ -521,7 +542,7 @@ function buildPayload() {
     if (!(v >= 1 && v <= 100)) throw new Error("عدد أماكن " + n + " لازم يكون بين 1 و100");
     by[n] = v;
   });
-  return { schedule, plan, ch, coaches, spots: { def, by } };
+  return { schedule, plan, ch, coaches, coachEmails, spots: { def, by } };
 }
 async function save() {
   const msgs = document.querySelectorAll(".saveMsg"), btns = document.querySelectorAll(".saveBtn");
